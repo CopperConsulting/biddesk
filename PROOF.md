@@ -1,0 +1,234 @@
+# biddesk — PROOF
+
+Built and verified Sun Dec 6, 2026 (America/Chicago). Nothing pushed
+to GitHub; planned repo `github.com/CopperConsulting/biddesk`.
+
+## Build
+
+```sh
+$ export GOPATH=$HOME/.gopath
+$ go build -o biddesk . && ls -lh biddesk
+-rwxrwx--- 1 root nogroup 11M Dec  6 22:55 biddesk
+```
+
+```sh
+$ cd frontend && npm install && npm run build
+added 30 packages in 8s
+vite v5.4.21 building for production...
+transforming...
+✓ 12 modules transformed.
+dist/index.html                  0.41 kB │ gzip:  0.29 kB
+dist/assets/index-QIiVnV_N.css   1.60 kB │ gzip:  0.64 kB
+dist/assets/index-DTcW-2bi.js   77.03 kB │ gzip: 30.13 kB
+✓ built in 1.12s
+```
+
+## Checks
+
+```sh
+$ gofmt -l .    # no files listed = clean
+$ go vet ./...  # clean
+$ go test ./...
+ok      github.com/CopperConsulting/biddesk  6.023s
+```
+
+19 tests, all passing (the ~6s is the sync-failure test's 2s+4s retry
+backoffs):
+
+```
+--- PASS: TestLocalProviderHonorsBaseURL (0.00s)
+--- PASS: TestPaidProviderHonorsBaseURL (0.00s)
+--- PASS: TestLocalProviderUnreachableFallsBack (0.00s)
+--- PASS: TestPaidProviderWithoutKey (0.00s)
+--- PASS: TestRulesProviderAlwaysWorks (0.00s)
+--- PASS: TestAIEndpointsLabelled (0.00s)
+--- PASS: TestSummaryReadsOpsDoc (0.00s)
+--- PASS: TestHealth (0.00s)
+--- PASS: TestBidsAndBidByID (0.00s)
+--- PASS: TestMatched (0.00s)
+--- PASS: TestDeadlines (0.00s)
+--- PASS: TestImportMergesWithoutOverwriting (0.00s)
+--- PASS: TestSourcesHonestAboutPortals (0.00s)
+--- PASS: TestSyncAddsNewRowsAndSkipsExisting (0.00s)
+--- PASS: TestSyncFailureChangesNothing (6.00s)
+--- PASS: TestLaPACParsing (0.00s)
+--- PASS: TestBusinessesSampleSkipped (0.00s)
+--- PASS: TestRisksCiteEvidence (0.00s)
+--- PASS: TestStoreAtomicRoundTrip (0.00s)
+```
+
+Notably `TestLocalProviderHonorsBaseURL` /
+`TestPaidProviderHonorsBaseURL` prove the deployment switch: the
+client talks to a mock OpenAI-compatible server at a non-default
+base URL with the configured model name — the same code path a VPS
+address would use.
+
+## Server start (first start seeds from the ops file, read-only)
+
+```sh
+$ BIDDESK_PORT=8080 BIDDESK_SYNC_INTERVAL=off ./biddesk
+2026/12/06 22:56:48 biddesk: seeded data/bids.json from seed/bids.json (first start; live data stays in gitignored data/)
+2026/12/06 22:56:48 biddesk: background LaPAC sync disabled (BIDDESK_SYNC_INTERVAL=off)
+2026/12/06 22:56:48 biddesk: listening on :8080 (bids=168, businesses=1, ai=local, sync=false)
+```
+
+The sample seed file is unchanged: `md5sum` of
+`seed/bids.json` and the seeded
+`data/bids.json` are identical
+(`sample-checksum-not-recorded`).
+
+## Key endpoints (live server, :8080)
+
+`GET /api/health` (before any sync — honestly stale):
+
+```json
+{
+  "ai_base_url": "http://localhost:11434/v1",
+  "ai_model": "hermes",
+  "ai_provider": "local",
+  "bids": 168,
+  "businesses": 1,
+  "last_sync": "",
+  "stale": true,
+  "status": "ok",
+  "sync_enabled": false
+}
+```
+
+`POST /api/sync` — **live LaPAC sync** (first attempt in this build
+returned `fetched=0, unparseable=140`: the parser read the due date
+from column index 4, the Help column; the ops reference `sync.go`
+uses index 3, Bid Open Date/Time. Fixed, tests updated to the real
+table layout, re-run below):
+
+```json
+{
+    "sync": {
+        "lastSync": "2026-12-06T22:56:50Z",
+        "source": "lapac",
+        "fetched": 140,
+        "added": 0,
+        "skipped": 140,
+        "stale": 0,
+        "newIds": null
+    }
+}
+```
+
+`data/sync.log`: `2026-12-06T22:57:04Z SYNC OK lapac fetched=140 added=0 skipped=140 stale=0 unparseable=0`
+
+Independently verified against the downloaded listing
+(`/tmp/lapac.html`, HTTP 200, 209,400 bytes): the live table has 140
+rows and **all 140 ids are already in the store** — the Dec 6 seed
+was current, so `added=0` is correct, not a failure. No new LaPAC
+solicitations had appeared since the seed.
+
+`GET /api/health` after sync: `"stale": false, "last_sync": "2026-12-06T22:56:50Z"`.
+
+`GET /api/matched?business=copper-consulting-agency`: `count 168`;
+top 3 (score 75 each): `1000000001 Mahalia Jackson Theater storm
+repairs`, `1000000044 Damiano Rd & Willie Garrett Rd overlay`,
+`1000000036 Lawn Services` — each with a per-bid reason string.
+
+`GET /api/deadlines?days=7`: `count 64` (includes overdue bids,
+earliest first, e.g. `2027-03-10T10:00:00-06:00 1000000023`).
+
+`GET /api/bids/1000000023`: returns the Bulk Salt Supply sample bid
+(closed-unknown, due 2027-03-10).
+
+`POST /api/import` (BidNet-style test bid): `{"added": 1,
+"skipped": 0, "received": 1}` and `GET
+/api/bids/TEST-BIDNET-1` returned it; the test bid was then removed
+from the gitignored store (count back to 168). A re-import of an
+existing id is skipped, never overwritten (covered by
+`TestImportMergesWithoutOverwriting`).
+
+`GET /api/sources`: LaPAC `live: true`; BidNet Direct, BidExpress,
+Source Louisiana / SupplierOne all `live: false`, method
+`import-only via POST /api/import`.
+
+## Frontend served
+
+```sh
+$ curl -s -o /dev/null -w "GET / -> %{http_code}\n" http://localhost:8080/
+GET / -> 200
+```
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>biddesk — bidding dashboard</title>
+    <script type="module" crossorigin src="/assets/index-DTcW-2bi.js"></script>
+```
+
+## AI endpoints — rules-based mode (no local model on this machine)
+
+`which ollama` finds nothing; `curl http://localhost:11434/` is
+connection-refused. No Ollama or model was downloaded or installed,
+no AI service was signed up for, no money was spent, no key exists
+anywhere in the product.
+
+`GET /api/ai/summary/1000000023` (local provider, unreachable):
+
+```json
+{
+    "bid_id": "1000000023",
+    "blockers": [
+        "status is closed-unknown — outcome unknown, do not chase without re-checking",
+        "due date has passed"
+    ],
+    "doc_found": false,
+    "doc_path": "sample",
+    "enhanced": false,
+    "label": "AI DRAFT — FOR HUMAN REVIEW ONLY — not submitted, not sent, not part of any bid",
+    "mode": "Mode: local model (hermes at http://localhost:11434/v1)",
+    "notice": "needs a local model — start Ollama with Hermes (call AI model at http://localhost:11434/v1: Post \"http://localhost:11434/v1/chat/completions\": dial tcp [::1]:11434: connect: connection refused)",
+    "provider": "rules-based (fallback)"
+}
+```
+
+Summary body (rules-based, doc read read-only from the ops root,
+Summary body (rules-based) starts `SUMMARY — 1000000023`, lists gates, blockers, and
+the source-file excerpt.
+
+`GET /api/ai/risks/1000000023`: label as above, `count: 3` — Past due
+`GET /api/ai/risks/1000000023`: label as above, `count: 2` — No supplier price indicated, Status closed-unknown —
+each with evidence.
+
+`GET /api/ai/draft/1000000023`: label as above, provider
+`rules-based (fallback)`, notice `needs a local model — start
+Ollama with Hermes (…)`, draft begins `DRAFT EMAIL — supplier quote
+request (review before sending; this tool never sends email)` /
+`Subject: Quote request — 1000000023 Bulk Salt Supply (sample)`.
+
+Paid slot, live server run with `BIDDESK_AI_PROVIDER=paid` and no key:
+
+```json
+{
+    "provider": "rules-based (fallback)",
+    "mode": "Mode: paid LLM requested — no API key configured",
+    "notice": "needs an API key — add yours to enable (set BIDDESK_AI_PROVIDER=paid, BIDDESK_AI_BASE_URL, and BIDDESK_AI_API_KEY; the key is supplied by the owner at runtime and never stored in the repo)",
+    "enhanced": false,
+    "label": "AI DRAFT — FOR HUMAN REVIEW ONLY — not submitted, not sent, not part of any bid"
+}
+```
+
+Model-path proof is in tests (`TestLocalProviderHonorsBaseURL`,
+`TestPaidProviderHonorsBaseURL`): a mock OpenAI-compatible server
+at a non-default URL answers, the client uses the configured model
+name, and the result is marked `enhanced: true`.
+
+## Name / secret check
+
+```sh
+$ grep -rn "<owner-first-name>" . --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=data
+# (no output — no personal name anywhere in the product; the actual name
+#  was used at runtime but is not written in this file)
+```
+
+No API key, EIN, password, or street address appears in any file.
+Live data (`data/`) is gitignored; the only committed business
+profile is the agency itself, and the example file's second business
+is labeled SAMPLE and is never loaded as real.

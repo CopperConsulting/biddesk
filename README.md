@@ -1,0 +1,287 @@
+# biddesk
+
+A business-grade, AI-powered bidding tool for the businesses Copper
+Consulting Agency (Baton Rouge, LA) serves. One integrated system for
+the real bidding workflow: live bid sync, matching bids to a
+business's capabilities, deadline tracking, and labeled AI drafts
+(summaries, risk flags, supplier quote-request emails).
+
+**It never submits a bid, never sends an email, and never spends
+money.** Every AI output is a labeled draft for human review only.
+
+Planned repo (not published yet): `github.com/CopperConsulting/biddesk`
+(CopperConsulting org — never a personal account). Nothing in this
+product has been pushed to GitHub.
+
+## Architecture
+
+```
+biddesk/
+  main.go            server config, seeding, background sync loop
+  handlers.go        HTTP API (all endpoints below)
+  store.go           JSON file store (data/bids.json), atomic writes
+  lapac.go           LaPAC live fetch + HTML table parsing (with retries)
+  business.go        business profiles (default: Copper Consulting Agency)
+  match.go           matching/ranking + within-spec risk flags
+  ai.go              AI providers: local model, paid slot, rules-based fallback
+  *_test.go          Go tests (handlers, parsing, matching, AI incl. mock server)
+  businesses.example.json   shape for data/businesses.json (SAMPLE entry labeled)
+  data/              LIVE DATA — gitignored (bids.json, sync-state.json, sync.log)
+  frontend/          Vue 3 + Vite dashboard (served by the Go server when built)
+  scripts/run.sh     build + start the server
+```
+
+- **Backend:** Go 1.27, stdlib only except `golang.org/x/net/html`
+  (LaPAC has no API; the listing is an HTML table).
+- **Frontend:** Vue 3 + Vite. It fetches the Go API; on API failure
+  it shows a clear error state with a retry button — it never
+  silently shows sample data. Bundled sample data exists only in an
+  explicit demo mode (`?demo=1`), behind a visible SAMPLE DATA banner.
+- **Storage:** local JSON file store, atomic writes (temp file +
+  rename). Live data in `data/` is gitignored and never committed.
+  On first start the server seeds `data/bids.json` from the ops file
+  (`BIDDESK_SEED_FILE`, default
+  `~/workspace/ops-seed/app/cli/data/bids.json`) — read-only, never
+  modified, and the copy lands only in gitignored `data/`.
+
+## Run it
+
+Backend (from this directory):
+
+```sh
+export GOPATH=$HOME/.gopath
+go build -o biddesk . && ./biddesk
+# or: ./scripts/run.sh
+# Server on http://localhost:8080 (also serves the built frontend at /)
+```
+
+Frontend (development, with hot reload and an `/api` proxy to :8080):
+
+```sh
+cd frontend
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # builds frontend/dist, served by the Go server at /
+```
+
+Tests / checks:
+
+```sh
+export GOPATH=$HOME/.gopath
+gofmt -l . && go vet ./... && go test ./...
+```
+
+## Configuration (all env, all optional)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BIDDESK_PORT` | `8080` | Port to listen on |
+| `BIDDESK_DATA_DIR` | `data` | Data dir (bids, sync state, log) |
+| `BIDDESK_SEED_FILE` | `~/workspace/ops-seed/app/cli/data/bids.json` | Ops-shape JSON to seed from on first start |
+| `BIDDESK_OPS_ROOT` | `~/workspace/ops-seed` | Read-only ops root for bid docs referenced by a bid's `file` field |
+| `BIDDESK_SYNC_INTERVAL` | `6h` | Background LaPAC sync interval; `0` or `off` disables it |
+| `BIDDESK_LAPAC_URL` | (LaPAC listing URL) | Override for tests only |
+| `BIDDESK_AI_PROVIDER` | `local` | `local`, `paid`, or `rules` |
+| `BIDDESK_AI_BASE_URL` | `http://localhost:11434/v1` | **One setting picks where the model lives** — local Ollama or a VPS (see AI setup) |
+| `BIDDESK_AI_MODEL` | `hermes` | Model name |
+| `BIDDESK_AI_API_KEY` | (unset) | Paid-provider key, owner-supplied at runtime only; never stored, never logged |
+
+## API
+
+All responses are JSON. All endpoints are read-only except
+`POST /api/sync` and `POST /api/import`, which only fetch/import bid
+data. Responses carry `stale: true` + `last_sync` when live data is
+older than 24h or never synced.
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/health` | Status, bid/business counts, staleness, AI provider/model/base URL |
+| `GET /api/bids` | All bids (due-date order), with `stale`/`last_sync` |
+| `GET /api/bids/:id` | One bid |
+| `GET /api/businesses` | Configured businesses |
+| `GET /api/matched?business=<id>` | Bids ranked by fit for a business, with a reason per bid (default: Copper Consulting Agency) |
+| `GET /api/deadlines?days=N` | Bids due within N days (default 14), earliest first |
+| `POST /api/sync` | Live LaPAC sync now (retries transient failures up to 3x with backoff; on persistent failure changes nothing and logs it) |
+| `POST /api/import` | Merge an ops-shape JSON file (bare array or `{"bids": [...]}`); existing entries are never overwritten |
+| `GET /api/ai/summary/:id` | AI bid summary (requirements, gates, blockers, doc status) |
+| `GET /api/ai/risks/:id` | Within-spec risk flags, each citing its evidence |
+| `GET /api/ai/draft/:id` | Supplier quote-request email draft (review only — never sent) |
+| `GET /api/sources` | Portal coverage (honest: what is live, what is import-only) |
+
+Every AI response carries:
+
+```
+AI DRAFT — FOR HUMAN REVIEW ONLY — not submitted, not sent, not part of any bid
+```
+
+plus `provider`, `mode`, `notice` (when degraded), and `enhanced`
+(true only when a model actually produced the text).
+
+## Portal coverage — honest
+
+| Portal | Status | How its bids reach biddesk |
+|---|---|---|
+| **LaPAC** | Live | `POST /api/sync` + background sync loop (default every 6h). Public, no login. New rows arrive as status `target`, kind `lapac`, with a `[LIST]` "bid doc not read, needs screening" note; existing entries are never overwritten; past-due rows are skipped. Verified live Dec 6, 2026: fetched 140 rows, 0 unparseable, all 140 already in the store (seed was current), 0 added. |
+| **BidNet Direct** | Login-gated — import-only | `POST /api/import` of an ops-shape JSON file. No live fetch, no credentials, no faking. Needs a logged-in BidNet Direct account to export from. |
+| **BidExpress** | Login-gated — import-only | Same import route. Needs a logged-in BidExpress vendor account. |
+| **Source Louisiana / SupplierOne** | Login-gated — import-only | Same import route. Needs a logged-in Source Louisiana (SupplierOne) account. |
+
+## Matching
+
+Businesses are owner-configured in `data/businesses.json`
+(gitignored if it holds real client data); see
+`businesses.example.json` for the shape. Any entry marked
+`sample: true` is never loaded as real. The server ships with the
+agency's own profile as the default business:
+
+- **Copper Consulting Agency** — Professional/Scientific/Technical
+  Services; NAICS 541990; LaGov categories Computer Services
+  81110000, IT Service Delivery 81160000, Management Advisory
+  Services 80100000, Software 43230000; 1 full-time employee;
+  prime-and-sub middleman only; no contractor licence held;
+  zero-capital entry only (no bond, deposit, paid registration, or
+  insurance purchase to qualify); prefers small purchases,
+  especially $25,000–$30,000, up to $60,000.
+
+Matching scores/ranks bids by kind/category fit, status, deadline
+feasibility, and licence/bond gates, with a short reason per bid.
+It never invents prices, past performance, or qualifications.
+
+## AI layer
+
+The product's AI is a **model behind an API** — a free/open model
+(Hermes-style) served locally behind an OpenAI-compatible interface
+by default — or the paid-provider slot, or the deterministic
+rules-based fallback. Kilo Code and OpenCode are AI coding agents
+(dev tools that write code), **not** inference engines: they are not
+embedded, called, or presented as this product's AI.
+
+Providers (`BIDDESK_AI_PROVIDER`):
+
+- **`local` (default):** OpenAI-compatible HTTP client
+  (`POST {base}/chat/completions`) against a local model server.
+  Model name via `BIDDESK_AI_MODEL` (default `hermes`).
+- **`paid`:** same OpenAI-compatible client, against the provider
+  the owner configures with `BIDDESK_AI_BASE_URL` and
+  `BIDDESK_AI_API_KEY` (owner adds a key later for a stronger
+  model). The key value is never logged, printed, stored in a file,
+  or included in any response.
+- **`rules`:** deterministic rules-based provider — summaries from
+  the bid record, gate-keyword detection, within-spec risk flags,
+  template supplier-draft emails. No network, no key, always works.
+
+**Graceful degradation:** when no model is reachable and no key is
+set, AI features run in rules-based mode and every AI response says
+so — `needs a local model — start Ollama with Hermes` (local slot)
+or `needs an API key — add yours to enable` (paid slot). AI features
+never fail cryptically and never fake output.
+
+**AI features:** (1) summarize a bid doc + attachments in plain
+language — what is required, due when, qualification/bond/licence/
+insurance gates, what would block a bid (reads the bid record plus
+the ops research file referenced by its `file` field when findable
+read-only under `BIDDESK_OPS_ROOT`; says explicitly when the file is
+missing); (2) match/rank bids to a business's capabilities;
+(3) flag risks against the within-spec rule (licence bar, bond/DBE/
+FAA/dealer-letter/insurance gate, missing/unread attachments, tight
+deadlines — under 7 days tight, under 3 days critical — no supplier
+price indicated, status `no-go`/`closed-unknown`), each flag citing
+its evidence; (4) draft supplier quote-request emails for review.
+
+**Guardrails (hard):** every AI output — API response and UI view —
+carries `AI DRAFT — FOR HUMAN REVIEW ONLY — not submitted, not sent,
+not part of any bid`. AI output never auto-submits, auto-sends, or
+enters a bid without the owner checking it. Never invent prices,
+past performance, or qualifications.
+
+### AI setup — one config setting picks where the model lives
+
+The model base URL (`BIDDESK_AI_BASE_URL`, default
+`http://localhost:11434/v1`) is the **single switch**. Point it at a
+local Ollama and the model runs on the same machine; point it at a
+VPS address (e.g. `http://<vps-ip>:11434/v1`) and the model runs on
+the VPS. The tool talks to it through the same OpenAI-compatible
+interface either way, so **nothing in the app logic changes between
+the two** — only the URL changes. `BIDDESK_AI_MODEL` still names the
+model. Tests prove the base URL is honored: the client talks to a
+mock OpenAI-compatible server at a non-default URL
+(`TestLocalProviderHonorsBaseURL`, `TestPaidProviderHonorsBaseURL`).
+
+**No VPS is rented, set up, or paid for now** — this is the option
+built in (config + client + docs + tests), not a deployment.
+
+#### Option 1 — Local Ollama on the same machine as the tool
+
+```sh
+# Install Ollama (https://ollama.com), then pull a Hermes-style open model:
+ollama pull hermes3
+ollama serve          # listens on http://localhost:11434
+# biddesk defaults already point here:
+BIDDESK_AI_PROVIDER=local BIDDESK_AI_BASE_URL=http://localhost:11434/v1 BIDDESK_AI_MODEL=hermes ./biddesk
+```
+
+#### Option 2 — Ollama on a VPS the tool points at
+
+```sh
+# On the VPS: install Ollama, pull the model, start it (same as above).
+# On the machine running biddesk — only the URL changes:
+BIDDESK_AI_PROVIDER=local BIDDESK_AI_BASE_URL=http://<vps-ip>:11434/v1 BIDDESK_AI_MODEL=hermes ./biddesk
+```
+
+#### Trade-offs (honest)
+
+| | Local (same machine) | VPS |
+|---|---|---|
+| **Bid data** | Stays on his machine — bid text never leaves it | Bid text is sent to the VPS with every AI call |
+| **Cost** | Nothing per call (after the machine he already has) | He pays for the server, month after month |
+| **Hardware** | Needs the RAM on that machine to run the model | A lighter machine can use it — the heavy lifting is on the VPS |
+| **Sharing** | One machine, one user | Can serve other users / other tools from the same model |
+
+#### Security note — VPS route
+
+**Do not expose the Ollama endpoint openly to the internet.**
+Ollama's default listener has no authentication: anyone who can
+reach it can use the model (and see the prompts sent to it, which
+here include bid text). Keep it behind a firewall that allows only
+the biddesk machine's IP, or a VPN (e.g. Tailscale/WireGuard), or an
+authenticated reverse proxy (e.g. Caddy/nginx with a password or
+client certificate) in front of it. The same warning applies to any
+paid-provider key: it lives only in the environment of the machine
+running biddesk, never in the repo, never in a file, never in logs.
+
+#### Paid key slot (later, owner only)
+
+```sh
+BIDDESK_AI_PROVIDER=paid \
+BIDDESK_AI_BASE_URL=<provider OpenAI-compatible base URL> \
+BIDDESK_AI_API_KEY=<your-api-key-here> \
+BIDDESK_AI_MODEL=<model name> ./biddesk
+```
+
+No key is set now. Do not sign up for any AI service, spend
+anything, or embed any key to enable this — the owner adds a key
+later if wanted. Until then the paid slot reports `needs an API key
+— add yours to enable` and falls back to rules-based output.
+
+#### Current status (Dec 6, 2026, this machine)
+
+No local model is running here: `which ollama` finds nothing and
+`curl http://localhost:11434/` is connection-refused. So live runs
+prove the AI layer in rules-based fallback mode (see PROOF.md), and
+the model path is proven in tests against a mock OpenAI-compatible
+server. To enable the local model, install Ollama and pull Hermes
+as above; to enable the paid slot, set the three env vars above.
+
+## Business rules the tool enforces
+
+- Within-spec only: chase a bid only when it is completely within
+  spec — prime-and-sub middleman only, full bid doc + all
+  attachments read, no prime/dealer licence bar, no bond/DBE/FAA/
+  dealer-letter/insurance gate that cannot be met in writing before
+  the bid, written supplier/sub price with pay-on-agency-payment and
+  sub insurance confirmed, a doable submission method, no invented
+  claims. Anything short of that stays on watch.
+- Zero capital: no bid bond, performance bond, deposit, paid
+  registration, or insurance purchase to qualify.
+- No personal name, street address, EIN, password, or key appears in
+  any file in this product.

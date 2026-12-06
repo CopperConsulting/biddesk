@@ -1,0 +1,44 @@
+[
+    {
+        "employeesFullTime": 1,
+        "id": "copper-consulting-agency",
+        "lagovCategories": {
+            "43230000": "Software",
+            "80100000": "Management Advisory Services",
+            "81110000": "Computer Services",
+            "81160000": "IT Service Delivery"
+        },
+        "maxUSD": 60000,
+        "middlemanOnly": true,
+        "naics": [
+            "541990"
+        ],
+        "name": "Copper Consulting Agency",
+        "noContractorLicence": true,
+        "preferMaxUSD": 30000,
+        "preferMinUSD": 25000,
+        "services": [
+            "Professional, Scientific and Technical Services"
+        ],
+        "zeroCapitalOnly": true
+    },
+    {
+        "employeesFullTime": 4,
+        "id": "sample-landscaping-co",
+        "lagovCategories": {},
+        "maxUSD": 60000,
+        "middlemanOnly": false,
+        "naics": [
+            "561730"
+        ],
+        "name": "SAMPLE \u2014 Example Landscaping Co (do not use as a real client)",
+        "noContractorLicence": true,
+        "preferMaxUSD": 25000,
+        "preferMinUSD": 10000,
+        "sample": true,
+        "services": [
+            "Landscaping Services"
+        ],
+        "zeroCapitalOnly": true
+    }
+]

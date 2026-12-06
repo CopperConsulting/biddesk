@@ -1,0 +1,16 @@
+# Live / local data — never committed
+data/
+!data/.gitkeep
+*.log
+
+# Built binaries and frontend output
+biddesk
+biddesk.exe
+frontend/node_modules/
+frontend/dist/
+
+# Owner config / secrets — never committed
+*key*.json
+.env
+.env.*
+!data/.gitkeep
