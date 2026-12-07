@@ -14,17 +14,28 @@ import (
 // AI layer.
 //
 // The product's AI is a MODEL behind an API — a free/open model
-// (Hermes-style) served locally behind an OpenAI-compatible
-// interface, by default — or the paid-provider slot, or the
-// deterministic rules-based fallback. Kilo Code and OpenCode are AI
-// coding agents (dev tools that write code), NOT inference engines:
-// they are not embedded, called, or presented as this product's AI.
+// (Hermes-style) served behind an OpenAI-compatible interface, or
+// the paid-provider slot, or the deterministic rules-based provider.
+// Kilo Code and OpenCode are AI coding agents (dev tools that write
+// code), NOT inference engines: they are not embedded, called, or
+// presented as this product's AI.
+//
+// DEFAULT IS RULES-ONLY: out of the box the tool works on rules with
+// no key, no model, and no local AI. A local model (Ollama) is
+// OPT-IN ONLY: local models are very heavy and most computers cannot
+// run them. To opt in, set BIDDESK_AI_PROVIDER=local and
+// BIDDESK_AI_BASE_URL to the model server's OpenAI-compatible base
+// URL. The image and the container setup never download a model and
+// never require Ollama at runtime.
 //
 // Providers:
-//   - "local" (default): OpenAI-compatible HTTP client
-//     (POST {base}/chat/completions) against a local model server,
-//     e.g. Ollama at http://localhost:11434/v1, model via
-//     BIDDESK_AI_MODEL (default "hermes").
+//   - "rules" (default): deterministic rules-based provider, always
+//     available. No network, no key, no model.
+//   - "local" (opt-in): OpenAI-compatible HTTP client
+//     (POST {base}/chat/completions) against a model server the
+//     owner points at with BIDDESK_AI_BASE_URL, e.g. a local Ollama
+//     or a VPS address; model via BIDDESK_AI_MODEL (default
+//     "hermes" when this provider is chosen).
 //   - "paid": same OpenAI-compatible client, but against the
 //     provider the owner configures with BIDDESK_AI_PROVIDER=paid,
 //     BIDDESK_AI_BASE_URL, and BIDDESK_AI_API_KEY (owner adds a key
@@ -32,7 +43,6 @@ import (
 //     printed, stored in a file, or included in any response — it is
 //     only checked for emptiness and sent as a Bearer token to the
 //     configured base URL.
-//   - "rules": deterministic rules-based provider, always available.
 //
 // Graceful degradation: when no model is reachable and no key is
 // set, AI features run in rules-based mode and every AI response
@@ -50,14 +60,15 @@ const ReviewLabel = "AI DRAFT — FOR HUMAN REVIEW ONLY — not submitted, not s
 const NeedsKeyMessage = "needs an API key — add yours to enable"
 
 // NeedsLocalMessage is shown when the local slot is requested but no
-// local model is reachable.
-const NeedsLocalMessage = "needs a local model — start Ollama with Hermes"
+// local model is configured or reachable. Local AI is opt-in only:
+// local models are very heavy and most computers cannot run them.
+const NeedsLocalMessage = "needs a local model — local AI is opt-in only: set BIDDESK_AI_PROVIDER=local and BIDDESK_AI_BASE_URL to the model server. Local models are very heavy and most computers cannot run them"
 
 // AIConfig is the AI configuration, read from the environment.
 type AIConfig struct {
-	Provider string // "local" (default), "paid", "rules"
-	BaseURL  string // local: default http://localhost:11434/v1; paid: owner-configured
-	Model    string // default "hermes"
+	Provider string // "rules" (default), "local" (opt-in), "paid"
+	BaseURL  string // model server base URL; unset by default — no model configured
+	Model    string // model name; default "hermes" when a model provider is chosen
 	// keySet records only whether a key was supplied; the key value
 	// itself is held in key and never logged or printed.
 	key    string
@@ -71,13 +82,13 @@ func loadAIConfig() AIConfig {
 		Model:    strings.TrimSpace(os.Getenv("BIDDESK_AI_MODEL")),
 	}
 	if c.Provider == "" {
-		c.Provider = "local"
+		c.Provider = "rules"
 	}
-	if c.Model == "" {
+	// No default base URL: there is no model configured out of the
+	// box. A local model is opt-in only (BIDDESK_AI_PROVIDER=local
+	// plus BIDDESK_AI_BASE_URL); see the package comment above.
+	if (c.Provider == "local" || c.Provider == "paid") && c.Model == "" {
 		c.Model = "hermes"
-	}
-	if c.BaseURL == "" && c.Provider == "local" {
-		c.BaseURL = "http://localhost:11434/v1"
 	}
 	if v := strings.TrimSpace(os.Getenv("BIDDESK_AI_API_KEY")); v != "" {
 		c.key = v
@@ -193,6 +204,9 @@ func (a *aiService) modeLine() string {
 	case "rules":
 		return "Mode: rules-based (no AI provider configured)"
 	default: // local
+		if a.cfg.BaseURL == "" {
+			return "Mode: local model requested — no base URL configured (local AI is opt-in only)"
+		}
 		return fmt.Sprintf("Mode: local model (%s at %s)", a.cfg.Model, a.cfg.BaseURL)
 	}
 }
@@ -219,6 +233,9 @@ func (a *aiService) tryModel(prompt string) (string, bool, error) {
 		}
 		return text, true, nil
 	default: // local
+		if a.cfg.BaseURL == "" {
+			return "", false, fmt.Errorf("%s (set BIDDESK_AI_BASE_URL to the OpenAI-compatible base URL of the model server)", NeedsLocalMessage)
+		}
 		c := &openAIClient{baseURL: a.cfg.BaseURL, model: a.cfg.Model, client: a.client}
 		text, err := c.Complete(prompt)
 		if err != nil {

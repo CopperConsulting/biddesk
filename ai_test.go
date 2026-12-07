@@ -48,6 +48,52 @@ func mustJSON(s string) string {
 var aiTestBid = Bid{ID: "1001", Title: "Software development services", Agency: "State Agency", Due: "2027-01-15T10:00:00-06:00", Kind: "services-sub", Status: "open", Notes: "Supplier quote requested."}
 var aiTestNow = time.Date(2026, 12, 6, 12, 0, 0, 0, time.FixedZone("CST", -6*3600))
 
+// TestLoadAIConfigDefaults proves the standing rule: out of the box
+// the tool is rules-only — no model provider, no model name, no local
+// AI, and no Ollama base URL default.
+func TestLoadAIConfigDefaults(t *testing.T) {
+	t.Setenv("BIDDESK_AI_PROVIDER", "")
+	t.Setenv("BIDDESK_AI_BASE_URL", "")
+	t.Setenv("BIDDESK_AI_MODEL", "")
+	t.Setenv("BIDDESK_AI_API_KEY", "")
+	c := loadAIConfig()
+	if c.Provider != "rules" {
+		t.Fatalf("default provider = %q, want rules", c.Provider)
+	}
+	if c.BaseURL != "" {
+		t.Fatalf("default base URL = %q, want empty (no model configured)", c.BaseURL)
+	}
+	if c.Model != "" {
+		t.Fatalf("default model = %q, want empty (no model configured)", c.Model)
+	}
+	if c.keySet {
+		t.Fatal("no key must be set by default")
+	}
+}
+
+// TestLocalProviderWithoutBaseURLFallsBack proves the local slot is
+// opt-in: provider=local with no base URL falls back to rules with
+// the opt-in notice, never dialing a default localhost:11434.
+func TestLocalProviderWithoutBaseURLFallsBack(t *testing.T) {
+	svc := &aiService{
+		cfg:    AIConfig{Provider: "local", Model: "hermes"},
+		client: &http.Client{Timeout: 2 * time.Second},
+	}
+	res, text, _, _, _ := svc.Summary(aiTestBid, aiTestNow, t.TempDir())
+	if res.Enhanced {
+		t.Fatal("local provider with no base URL must not be marked enhanced")
+	}
+	if !strings.Contains(res.Notice, NeedsLocalMessage) {
+		t.Fatalf("notice = %q, want %q", res.Notice, NeedsLocalMessage)
+	}
+	if !strings.Contains(text, "SUMMARY — 1001") {
+		t.Fatalf("fallback text must be the rules-based summary, got %q", text)
+	}
+	if res.Label != ReviewLabel {
+		t.Fatalf("label = %q, want review label", res.Label)
+	}
+}
+
 // TestLocalProviderHonorsBaseURL proves the deployment switch: the
 // client talks to a mock OpenAI-compatible server at a NON-DEFAULT
 // base URL (the httptest server's URL, not localhost:11434), with

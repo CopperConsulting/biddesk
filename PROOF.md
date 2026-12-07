@@ -1,7 +1,9 @@
 # biddesk — PROOF
 
-Built and verified Sun Dec 6, 2026 (America/Chicago). Nothing pushed
-to GitHub; planned repo `github.com/CopperConsulting/biddesk`.
+Built and verified Sun Dec 6, 2026 (America/Chicago). Repo
+`github.com/CopperConsulting/biddesk`, pushed Dec 6, 2026 (initial
+commit head `5a26b492`). Sweep update at the end of this file (Dec 6,
+evening): rules-only AI default + container files.
 
 ## Build
 
@@ -232,3 +234,84 @@ No API key, EIN, password, or street address appears in any file.
 Live data (`data/`) is gitignored; the only committed business
 profile is the agency itself, and the example file's second business
 is labeled SAMPLE and is never loaded as real.
+
+## Sweep — rules-only AI default + container files (Dec 6, 2026, evening)
+
+Standing owner rules applied: (1) no Ollama default — the tool now
+defaults to rules-only, Ollama local is opt-in only; (2) Docker or
+Podman by default — container commands first, native toolchain second.
+
+### What changed
+
+- `ai.go`: `BIDDESK_AI_PROVIDER` defaults to `rules` (was `local`);
+  the `http://localhost:11434/v1` default base URL is removed — no
+  base URL is configured out of the box. A local model needs both
+  `BIDDESK_AI_PROVIDER=local` AND `BIDDESK_AI_BASE_URL`; with no
+  base URL it falls back to rules with an opt-in notice (local
+  models are very heavy and most computers cannot run them). Paid
+  key slot and rules fallback unchanged. `main.go` doc comment and
+  `scripts/run.sh` comment updated to match.
+- New tests: `TestLoadAIConfigDefaults` (empty provider/base
+  URL/model, no key by default) and
+  `TestLocalProviderWithoutBaseURLFallsBack` (local with no base URL
+  never dials a default).
+- Container files (new): `Dockerfile` (multi-stage: Node builds the
+  Vue frontend, Go builds the static backend, minimal Alpine final
+  image; also a `frontend` nginx target), `compose.yaml` (backend +
+  frontend services), `frontend/nginx.conf` (serves dist, proxies
+  /api to backend), `.dockerignore`, `seed/bids.json` (empty seed —
+  first container start creates an empty store; sync fills it from
+  live LaPAC). The Go server serves the API and the built frontend
+  from one process, so the single image also runs the whole app.
+  No secrets, keys, or model in any file or image; the image never
+  downloads a model and never requires Ollama at runtime.
+- `README.md`: container commands first (Docker and Podman),
+  native toolchain second; AI section rewritten to rules-only
+  default with the opt-in local path and the heavy-model warning.
+
+### Verification (this machine, Dec 6 evening)
+
+```sh
+$ gofmt -l .    # clean
+$ go vet ./...  # clean
+$ go test ./...
+ok      github.com/CopperConsulting/biddesk  6.022s
+```
+
+21 tests, all passing (19 before + the 2 new ones above).
+
+Frontend: `npm install && npm run build` — same output as the
+original build (12 modules, dist assets unchanged).
+
+Live server, no AI env set (port 18080, sync off):
+
+- log: `listening on :18080 (bids=168, businesses=1, ai=rules, sync=false)`
+- `GET /api/health`: `"ai_provider": "rules", "ai_base_url": "", "ai_model": ""`
+- `GET /api/ai/summary/1000000023`: provider `rules-based`, mode
+  `Mode: rules-based (no AI provider configured)`, `enhanced: false`,
+  label present, rules summary as before.
+
+Live server with `BIDDESK_AI_PROVIDER=local` and no base URL (port
+18081): provider `rules-based (fallback)`, mode `Mode: local model
+requested — no base URL configured (local AI is opt-in only)`,
+notice `needs a local model — local AI is opt-in only: set
+BIDDESK_AI_PROVIDER=local and BIDDESK_AI_BASE_URL to the model
+server. Local models are very heavy and most computers cannot run
+them (…)`, `enhanced: false`. Nothing dialed localhost:11434.
+
+### Container image — NOT build-verified
+
+`which docker podman` finds neither engine on this machine, so the
+image and compose stack were NOT built or run here. The Dockerfile
+and compose.yaml are written to match how the app actually runs (Go
+serves API + built frontend from one process; nginx frontend service
+proxies /api to the backend), but do not claim the image works until
+it is built on a machine with Docker or Podman. No engine was
+installed.
+
+### Note on the earlier examples in this file
+
+The health JSON and AI endpoint examples above were recorded Dec 6
+under the previous default (`ai_provider: "local"`,
+`ai_base_url: "http://localhost:11434/v1"`). They are historical,
+not current: the live default is now rules-only as verified above.

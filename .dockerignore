@@ -1,0 +1,10 @@
+# Keep live data, build output, and secrets out of the image.
+.git
+data/
+biddesk
+biddesk.exe
+frontend/node_modules/
+frontend/dist/
+*.log
+.env
+.env.*

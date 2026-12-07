@@ -9,9 +9,8 @@ business's capabilities, deadline tracking, and labeled AI drafts
 **It never submits a bid, never sends an email, and never spends
 money.** Every AI output is a labeled draft for human review only.
 
-Planned repo (not published yet): `github.com/CopperConsulting/biddesk`
-(CopperConsulting org — never a personal account). Nothing in this
-product has been pushed to GitHub.
+Repo: `github.com/CopperConsulting/biddesk` (CopperConsulting org —
+never a personal account).
 
 ## Architecture
 
@@ -23,12 +22,17 @@ biddesk/
   lapac.go           LaPAC live fetch + HTML table parsing (with retries)
   business.go        business profiles (default: Copper Consulting Agency)
   match.go           matching/ranking + within-spec risk flags
-  ai.go              AI providers: local model, paid slot, rules-based fallback
+  ai.go              AI providers: paid slot, opt-in local model, rules-based default
   *_test.go          Go tests (handlers, parsing, matching, AI incl. mock server)
   businesses.example.json   shape for data/businesses.json (SAMPLE entry labeled)
   data/              LIVE DATA — gitignored (bids.json, sync-state.json, sync.log)
   frontend/          Vue 3 + Vite dashboard (served by the Go server when built)
+  frontend/nginx.conf   nginx for the compose frontend service (serves dist, proxies /api)
   scripts/run.sh     build + start the server
+  Dockerfile         multi-stage image (build frontend + backend, minimal final image) — Docker and Podman
+  compose.yaml       backend + frontend services (Docker Compose / Podman Compose)
+  .dockerignore      keeps live data, build output, and secrets out of the image
+  seed/bids.json     empty seed for a first container start (sync fills it from live LaPAC)
 ```
 
 - **Backend:** Go 1.27, stdlib only except `golang.org/x/net/html`
@@ -44,7 +48,37 @@ biddesk/
   `~/workspace/ops-seed/app/cli/data/bids.json`) — read-only, never
   modified, and the copy lands only in gitignored `data/`.
 
-## Run it
+## Run it — containers first (Docker or Podman)
+
+The Go server serves the API and the built Vue frontend from one
+process, so one image runs the whole app. `compose.yaml` splits the
+same build into two services — backend (Go API) + frontend (nginx
+serving the dashboard, proxying `/api` to the backend).
+
+```sh
+# Build + start both services (frontend on http://localhost:8080):
+docker compose up --build -d
+# Podman, same commands:
+podman compose up --build -d        # or: podman-compose up --build -d
+
+# Single image instead (Go serves API + frontend on :8080):
+docker build -t biddesk .
+docker run -p 8080:8080 -v biddesk-data:/app/data biddesk
+# Podman: podman build -t biddesk . && podman run -p 8080:8080 -v biddesk-data:/app/data biddesk
+```
+
+Open http://localhost:8080 — the dashboard, matched bids, deadlines,
+and labeled AI drafts. First start seeds an empty store; the
+background sync (every 6h) or `POST /api/sync` fills it from live
+LaPAC data. Live data persists in the `biddesk-data` volume
+(`docker volume inspect biddesk-data`). Stop with
+`docker compose down` (add `-v` to also delete the stored bids).
+
+No secrets, no keys, no model in the image: it never downloads a
+model and never requires Ollama at runtime. AI defaults to rules-only
+(see AI setup below).
+
+## Run it — native toolchain (alternative)
 
 Backend (from this directory):
 
@@ -81,9 +115,9 @@ gofmt -l . && go vet ./... && go test ./...
 | `BIDDESK_OPS_ROOT` | `~/workspace/ops-seed` | Read-only ops root for bid docs referenced by a bid's `file` field |
 | `BIDDESK_SYNC_INTERVAL` | `6h` | Background LaPAC sync interval; `0` or `off` disables it |
 | `BIDDESK_LAPAC_URL` | (LaPAC listing URL) | Override for tests only |
-| `BIDDESK_AI_PROVIDER` | `local` | `local`, `paid`, or `rules` |
-| `BIDDESK_AI_BASE_URL` | `http://localhost:11434/v1` | **One setting picks where the model lives** — local Ollama or a VPS (see AI setup) |
-| `BIDDESK_AI_MODEL` | `hermes` | Model name |
+| `BIDDESK_AI_PROVIDER` | `rules` | `rules` (default), `local` (opt-in), or `paid` — out of the box the tool is rules-only: no key, no model, no local AI |
+| `BIDDESK_AI_BASE_URL` | (unset) | Model server base URL, **only when a model provider is chosen** — local Ollama or a VPS (see AI setup). Unset by default: no model is configured |
+| `BIDDESK_AI_MODEL` | `hermes` | Model name, only when a model provider is chosen |
 | `BIDDESK_AI_API_KEY` | (unset) | Paid-provider key, owner-supplied at runtime only; never stored, never logged |
 
 ## API
@@ -150,29 +184,40 @@ It never invents prices, past performance, or qualifications.
 ## AI layer
 
 The product's AI is a **model behind an API** — a free/open model
-(Hermes-style) served locally behind an OpenAI-compatible interface
-by default — or the paid-provider slot, or the deterministic
-rules-based fallback. Kilo Code and OpenCode are AI coding agents
-(dev tools that write code), **not** inference engines: they are not
-embedded, called, or presented as this product's AI.
+(Hermes-style) served behind an OpenAI-compatible interface, or the
+paid-provider slot, or the deterministic rules-based provider. Kilo
+Code and OpenCode are AI coding agents (dev tools that write code),
+**not** inference engines: they are not embedded, called, or
+presented as this product's AI.
+
+**Default is rules-only.** Out of the box the tool works on rules
+with no key, no model, and no local AI. A local model is **opt-in
+only**: local models are very heavy and most computers cannot run
+them. The container image never downloads a model and never requires
+Ollama at runtime.
 
 Providers (`BIDDESK_AI_PROVIDER`):
 
-- **`local` (default):** OpenAI-compatible HTTP client
-  (`POST {base}/chat/completions`) against a local model server.
-  Model name via `BIDDESK_AI_MODEL` (default `hermes`).
+- **`rules` (default):** deterministic rules-based provider —
+  summaries from the bid record, gate-keyword detection,
+  within-spec risk flags, template supplier-draft emails. No
+  network, no key, always works.
+- **`local` (opt-in):** OpenAI-compatible HTTP client
+  (`POST {base}/chat/completions`) against a model server the owner
+  points at with `BIDDESK_AI_BASE_URL`. Model name via
+  `BIDDESK_AI_MODEL` (default `hermes` when this provider is
+  chosen). No base URL is configured by default — setting
+  `BIDDESK_AI_PROVIDER=local` alone is not enough; the base URL
+  must be set too, so nothing ever dials a model by accident.
 - **`paid`:** same OpenAI-compatible client, against the provider
   the owner configures with `BIDDESK_AI_BASE_URL` and
   `BIDDESK_AI_API_KEY` (owner adds a key later for a stronger
   model). The key value is never logged, printed, stored in a file,
   or included in any response.
-- **`rules`:** deterministic rules-based provider — summaries from
-  the bid record, gate-keyword detection, within-spec risk flags,
-  template supplier-draft emails. No network, no key, always works.
 
 **Graceful degradation:** when no model is reachable and no key is
 set, AI features run in rules-based mode and every AI response says
-so — `needs a local model — start Ollama with Hermes` (local slot)
+so — `needs a local model — local AI is opt-in only…` (local slot)
 or `needs an API key — add yours to enable` (paid slot). AI features
 never fail cryptically and never fake output.
 
@@ -196,8 +241,8 @@ past performance, or qualifications.
 
 ### AI setup — one config setting picks where the model lives
 
-The model base URL (`BIDDESK_AI_BASE_URL`, default
-`http://localhost:11434/v1`) is the **single switch**. Point it at a
+When a model provider is chosen (`local` or `paid`), the model base
+URL (`BIDDESK_AI_BASE_URL`) is the **single switch**. Point it at a
 local Ollama and the model runs on the same machine; point it at a
 VPS address (e.g. `http://<vps-ip>:11434/v1`) and the model runs on
 the VPS. The tool talks to it through the same OpenAI-compatible
@@ -206,25 +251,33 @@ the two** — only the URL changes. `BIDDESK_AI_MODEL` still names the
 model. Tests prove the base URL is honored: the client talks to a
 mock OpenAI-compatible server at a non-default URL
 (`TestLocalProviderHonorsBaseURL`, `TestPaidProviderHonorsBaseURL`).
+Tests also prove the default: with no AI env set the tool is
+rules-only with no base URL configured
+(`TestLoadAIConfigDefaults`), and `local` with no base URL falls
+back to rules instead of dialing a default
+(`TestLocalProviderWithoutBaseURLFallsBack`).
 
 **No VPS is rented, set up, or paid for now** — this is the option
 built in (config + client + docs + tests), not a deployment.
 
-#### Option 1 — Local Ollama on the same machine as the tool
+#### Option 1 — Local Ollama on the same machine as the tool (opt-in only)
+
+**Local models are very heavy and most computers cannot run them.**
+Only opt in on a machine with the RAM to run the model.
 
 ```sh
 # Install Ollama (https://ollama.com), then pull a Hermes-style open model:
 ollama pull hermes3
 ollama serve          # listens on http://localhost:11434
-# biddesk defaults already point here:
+# Opt in explicitly — provider AND base URL, neither is a default:
 BIDDESK_AI_PROVIDER=local BIDDESK_AI_BASE_URL=http://localhost:11434/v1 BIDDESK_AI_MODEL=hermes ./biddesk
 ```
 
-#### Option 2 — Ollama on a VPS the tool points at
+#### Option 2 — Ollama on a VPS the tool points at (opt-in only)
 
 ```sh
 # On the VPS: install Ollama, pull the model, start it (same as above).
-# On the machine running biddesk — only the URL changes:
+# On the machine running biddesk — provider AND base URL, only the URL changes:
 BIDDESK_AI_PROVIDER=local BIDDESK_AI_BASE_URL=http://<vps-ip>:11434/v1 BIDDESK_AI_MODEL=hermes ./biddesk
 ```
 
@@ -265,12 +318,16 @@ later if wanted. Until then the paid slot reports `needs an API key
 
 #### Current status (Dec 6, 2026, this machine)
 
-No local model is running here: `which ollama` finds nothing and
+AI defaults to rules-only: no key, no model, no local AI out of the
+box, and no base URL is configured by default. No local model is
+running here: `which ollama` finds nothing and
 `curl http://localhost:11434/` is connection-refused. So live runs
-prove the AI layer in rules-based fallback mode (see PROOF.md), and
-the model path is proven in tests against a mock OpenAI-compatible
-server. To enable the local model, install Ollama and pull Hermes
-as above; to enable the paid slot, set the three env vars above.
+prove the AI layer in rules-based mode (see PROOF.md), and the model
+path is proven in tests against a mock OpenAI-compatible server. To
+opt into the local model, set `BIDDESK_AI_PROVIDER=local` and
+`BIDDESK_AI_BASE_URL` as above (local models are very heavy — most
+computers cannot run them); to enable the paid slot, set the three
+env vars above.
 
 ## Business rules the tool enforces
 

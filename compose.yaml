@@ -1,0 +1,62 @@
+# biddesk — backend + frontend services (Docker and Podman).
+#
+#   docker compose up --build -d     # or: podman compose up --build -d
+#   open http://localhost:8080
+#
+# backend: the Go server (API + LaPAC sync). frontend: nginx serving
+# the built Vue dashboard and proxying /api to the backend. The Go
+# server can also serve the frontend on its own — see the Dockerfile,
+# which builds a single image for that (`docker run -p 8080:8080 biddesk`).
+#
+# Live data lives in the biddesk-data volume (bids, sync state, log).
+# First start seeds an empty store; the 6h background sync (or
+# POST /api/sync) fills it from live LaPAC data. No secrets, no keys,
+# no model anywhere here: AI defaults to rules-only. To opt into a
+# local model, uncomment the BIDDESK_AI_* lines under backend (local
+# models are very heavy and most computers cannot run them); for a
+# paid provider, add BIDDESK_AI_API_KEY at runtime — never in this file.
+services:
+  backend:
+    build:
+      context: .
+      target: backend
+    image: biddesk-backend
+    container_name: biddesk-backend
+    environment:
+      BIDDESK_PORT: "8080"
+      BIDDESK_SYNC_INTERVAL: "6h"
+      # BIDDESK_AI_PROVIDER: "local"          # opt-in only
+      # BIDDESK_AI_BASE_URL: "http://host.containers.internal:11434/v1"
+      # BIDDESK_AI_MODEL: "hermes"
+    volumes:
+      - biddesk-data:/app/data
+    networks:
+      - biddesk
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  frontend:
+    build:
+      context: .
+      target: frontend
+    image: biddesk-frontend
+    container_name: biddesk-frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "8080:80"
+    networks:
+      - biddesk
+    restart: unless-stopped
+
+volumes:
+  biddesk-data:
+
+networks:
+  biddesk:

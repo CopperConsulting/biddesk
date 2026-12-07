@@ -17,15 +17,21 @@
 //	BIDDESK_SYNC_INTERVAL   background LaPAC sync interval, e.g. "6h"
 //	                        (default 6h; "0" or "off" disables it)
 //	BIDDESK_LAPAC_URL       LaPAC listing URL override (tests only)
-//	BIDDESK_AI_PROVIDER     "local" (default), "paid", or "rules"
+//	BIDDESK_AI_PROVIDER     "rules" (default), "local" (opt-in), or
+//	                        "paid". Default is rules-only: no key, no
+//	                        model, no local AI out of the box.
 //	BIDDESK_AI_BASE_URL     model base URL — ONE setting picks where the
 //	                        model lives: point it at a local Ollama
-//	                        (default http://localhost:11434/v1) or at a
-//	                        VPS (e.g. http://<vps-ip>:11434/v1). The
+//	                        (e.g. http://localhost:11434/v1) or at a
+//	                        VPS (e.g. http://<vps-ip>:11434/v1). Unset
+//	                        by default — no model is configured. The
 //	                        tool talks to it through the same
 //	                        OpenAI-compatible interface either way;
-//	                        nothing in the app logic changes.
-//	BIDDESK_AI_MODEL        model name (default "hermes")
+//	                        nothing in the app logic changes. Local
+//	                        models are very heavy and most computers
+//	                        cannot run them — local AI is opt-in only.
+//	BIDDESK_AI_MODEL        model name (default "hermes" when a model
+//	                        provider is chosen)
 //	BIDDESK_AI_API_KEY      paid-provider key, owner-supplied at runtime
 //	                        only; never stored in the repo, never logged.
 package main
