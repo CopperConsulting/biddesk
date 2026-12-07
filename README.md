@@ -32,7 +32,7 @@ biddesk/
   Dockerfile         multi-stage image (build frontend + backend, minimal final image) — Docker and Podman
   compose.yaml       backend + frontend services (Docker Compose / Podman Compose)
   .dockerignore      keeps live data, build output, and secrets out of the image
-  seed/bids.json     empty seed for a first container start (sync fills it from live LaPAC)
+  seed/bids.json     Sample seed data (56 sample entries); live sync still appends new rows
 ```
 
 - **Backend:** Go 1.27, stdlib only except `golang.org/x/net/html`
@@ -68,9 +68,10 @@ docker run -p 8080:8080 -v biddesk-data:/app/data biddesk
 ```
 
 Open http://localhost:8080 — the dashboard, matched bids, deadlines,
-and labeled AI drafts. First start seeds an empty store; the
-background sync (every 6h) or `POST /api/sync` fills it from live
-LaPAC data. Live data persists in the `biddesk-data` volume
+and labeled AI drafts. First start seeds from the
+Sample seed data (56 sample entries); live sync
+still appends new rows; the background sync (every 6h) or
+`POST /api/sync` fills in new rows from live LaPAC data. Live data persists in the `biddesk-data` volume
 (`docker volume inspect biddesk-data`). Stop with
 `docker compose down` (add `-v` to also delete the stored bids).
 

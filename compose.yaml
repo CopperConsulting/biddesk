@@ -9,8 +9,10 @@
 # which builds a single image for that (`docker run -p 8080:8080 biddesk`).
 #
 # Live data lives in the biddesk-data volume (bids, sync state, log).
-# First start seeds an empty store; the 6h background sync (or
-# POST /api/sync) fills it from live LaPAC data. No secrets, no keys,
+# First start seeds from the sample seed data (56 sample entries);
+# live sync still appends new rows. The 6h
+# background sync (or POST /api/sync) fills in new rows from live
+# LaPAC data. No secrets, no keys,
 # no model anywhere here: AI defaults to rules-only. To opt into a
 # local model, uncomment the BIDDESK_AI_* lines under backend (local
 # models are very heavy and most computers cannot run them); for a

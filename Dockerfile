@@ -47,9 +47,10 @@ RUN apk add --no-cache ca-certificates \
 WORKDIR /app
 COPY --from=backend-build /out/biddesk /app/biddesk
 COPY --from=frontend-build /src/frontend/dist /app/frontend/dist
-# Empty seed: first start creates an empty store; POST /api/sync (or
-# the 6h background sync) fills it from live LaPAC data. To seed from
-# an ops file instead, mount it and set BIDDESK_SEED_FILE to its path.
+# Sample seed data (56 sample entries); live sync
+# still appends new rows. First start seeds from seed/bids.json;
+# POST /api/sync (or the 6h background sync) fills in new rows from
+# live LaPAC data.
 COPY seed/bids.json /app/seed/bids.json
 RUN mkdir -p /app/data && chown -R biddesk:biddesk /app
 USER biddesk
