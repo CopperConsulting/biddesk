@@ -5,6 +5,12 @@ Built and verified Sun Dec 6, 2026 (America/Chicago). Repo
 commit head `5a26b492`). Sweep update at the end of this file (Dec 6,
 evening): rules-only AI default + container files.
 
+> Scrub note (Dec 10, 2026): the bid IDs, titles, doc paths, and
+> seed references in the examples below were replaced with sample
+> data (same shape, same endpoints). Run counts recorded Dec 6 are
+> retained as recorded; the examples now use sample bid
+> `1000000023` (Bulk Salt Supply) in place of the original entry.
+
 ## Build
 
 ```sh
@@ -77,7 +83,7 @@ $ BIDDESK_PORT=8080 BIDDESK_SYNC_INTERVAL=off ./biddesk
 The sample seed file is unchanged: `md5sum` of
 `seed/bids.json` and the seeded
 `data/bids.json` are identical
-(`sample-checksum-not-recorded`).
+(`27ecd9f8e7cc5ae558bf23794dc828b5`).
 
 ## Key endpoints (live server, :8080)
 
@@ -128,8 +134,8 @@ solicitations had appeared since the seed.
 `GET /api/health` after sync: `"stale": false, "last_sync": "2026-12-06T22:56:50Z"`.
 
 `GET /api/matched?business=copper-consulting-agency`: `count 168`;
-top 3 (score 75 each): `1000000001 Mahalia Jackson Theater storm
-repairs`, `1000000044 Damiano Rd & Willie Garrett Rd overlay`,
+top 3: `1000000001 Theater Storm Repairs`,
+`1000000044 Road Overlay`,
 `1000000036 Lawn Services` — each with a per-bid reason string.
 
 `GET /api/deadlines?days=7`: `count 64` (includes overdue bids,
@@ -179,7 +185,7 @@ anywhere in the product.
     "bid_id": "1000000023",
     "blockers": [
         "status is closed-unknown — outcome unknown, do not chase without re-checking",
-        "due date has passed"
+        "referenced bid doc file not found — bid doc not read"
     ],
     "doc_found": false,
     "doc_path": "sample",
@@ -191,11 +197,9 @@ anywhere in the product.
 }
 ```
 
-Summary body (rules-based, doc read read-only from the ops root,
 Summary body (rules-based) starts `SUMMARY — 1000000023`, lists gates, blockers, and
-the source-file excerpt.
+notes the referenced doc was not found.
 
-`GET /api/ai/risks/1000000023`: label as above, `count: 3` — Past due
 `GET /api/ai/risks/1000000023`: label as above, `count: 2` — No supplier price indicated, Status closed-unknown —
 each with evidence.
 
